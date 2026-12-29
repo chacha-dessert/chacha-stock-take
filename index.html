@@ -242,6 +242,11 @@
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
+    function formatQty(val) {
+      const num = Number(val) || 0;
+      return String(Number(num.toFixed(3)));
+    }
+
     function normalizeStockItem(item, index) {
       return {
         sku: String(item.sku ?? item.SKU ?? `SKU-${index + 1}`).trim(),
@@ -258,7 +263,7 @@
 
     function buildGroupedPoText(staff = 'Staff', timestamp = nowFormatted()) {
       const lowItems = stockRows
-        .map((r) => ({ ...r, total: r.inStore + r.inKitchen }))
+        .map((r) => ({ ...r, total: (Number(r.inStore) || 0) + (Number(r.inKitchen) || 0) }))
         .filter((r) => r.total <= r.reorderQty);
 
       if (!lowItems.length) {
@@ -272,17 +277,16 @@
       }, {});
 
       const lines = [
-        '*Cha Cha • 茶洽 PO Draft*',
-        `Counted by: ${staff} (${timestamp})`,
+        '*Cha Cha • 茶洽 PO*',
+        `${staff} · ${timestamp}`,
         '',
       ];
 
       Object.entries(bySupplier).forEach(([supplier, items]) => {
-        lines.push(`*Supplier: ${supplier}*`);
+        lines.push(`*${supplier}*`);
         items.forEach((it) => {
-          const suggestedOrder = Math.max(1, it.reorderQty * 2 - it.total);
           const label = it.nameCn ? `${it.nameEn} (${it.nameCn})` : it.nameEn;
-          lines.push(`- ${label}: Order *${suggestedOrder} ${it.uom}* [Store ${it.inStore} + Kitchen ${it.inKitchen} = ${it.total}, Reorder ${it.reorderQty}]`);
+          lines.push(`- ${label} (${formatQty(it.total)})`);
         });
         lines.push('');
       });
@@ -298,7 +302,7 @@
         item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
         inStore: r.inStore,
         inKitchen: r.inKitchen,
-        total: r.inStore + r.inKitchen,
+        total: (Number(r.inStore) || 0) + (Number(r.inKitchen) || 0),
         action,
       }));
     }
@@ -306,7 +310,7 @@
     function buildPoRows() {
       return stockRows
         .map((r) => {
-          const total = r.inStore + r.inKitchen;
+          const total = (Number(r.inStore) || 0) + (Number(r.inKitchen) || 0);
           if (total > r.reorderQty) return null;
           const orderQty = Math.max(1, r.reorderQty * 2 - total);
           return {
@@ -322,7 +326,7 @@
     }
 
     function updateKpis() {
-      const lowItems = stockRows.filter((r) => (r.inStore + r.inKitchen) <= r.reorderQty);
+      const lowItems = stockRows.filter((r) => ((Number(r.inStore) || 0) + (Number(r.inKitchen) || 0)) <= r.reorderQty);
       document.getElementById('kpiSkuCount').textContent = String(stockRows.length);
       document.getElementById('kpiLowCount').textContent = String(lowItems.length);
       document.getElementById('kpiPoCount').textContent = String(lowItems.length);
@@ -334,7 +338,7 @@
     function updateRowComputed(idx) {
       const r = stockRows[idx];
       if (!r) return;
-      const total = r.inStore + r.inKitchen;
+      const total = (Number(r.inStore) || 0) + (Number(r.inKitchen) || 0);
       const status = total === 0 ? 'OUT' : total <= r.reorderQty ? 'REORDER' : 'OK';
       const badgeClass = sheetStyleMode
         ? (status === 'OK' ? 'bg-[#E6F4EA] text-[#1E5631]' : 'bg-[#FDE8E8] text-[#A44A3F]')
@@ -342,7 +346,7 @@
 
       const totalEl = document.getElementById(`total-${idx}`);
       const statusEl = document.getElementById(`status-${idx}`);
-      if (totalEl) totalEl.textContent = String(total);
+      if (totalEl) totalEl.textContent = formatQty(total);
       if (statusEl) {
         statusEl.innerHTML = `<span class="rounded-full px-2.5 py-0.5 text-[11px] font-head font-bold ${badgeClass}">${status}</span>`;
       }
@@ -367,7 +371,7 @@
       }
 
       tbody.innerHTML = stockRows.map((r, idx) => {
-        const total = r.inStore + r.inKitchen;
+        const total = (Number(r.inStore) || 0) + (Number(r.inKitchen) || 0);
         const status = total === 0 ? 'OUT' : total <= r.reorderQty ? 'REORDER' : 'OK';
         const badgeClass = sheetStyleMode
           ? (status === 'OK' ? 'bg-[#E6F4EA] text-[#1E5631]' : 'bg-[#FDE8E8] text-[#A44A3F]')
@@ -383,14 +387,14 @@
             </td>
             <td class="py-2.5 px-3 text-olive">${r.supplier}</td>
             <td class="py-2.5 px-3 text-olive">${r.uom}</td>
-            <td class="py-2.5 px-3 text-right font-semibold">${r.reorderQty}</td>
+            <td class="py-2.5 px-3 text-right font-semibold">${formatQty(r.reorderQty)}</td>
             <td class="py-2.5 px-3 text-right">
-              <input type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inStore" value="${r.inStore}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
+              <input type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inStore" value="${formatQty(r.inStore)}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
             </td>
             <td class="py-2.5 px-3 text-right">
-              <input type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inKitchen" value="${r.inKitchen}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
+              <input type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inKitchen" value="${formatQty(r.inKitchen)}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
             </td>
-            <td id="total-${idx}" class="py-2.5 px-3 text-right font-head font-extrabold">${total}</td>
+            <td id="total-${idx}" class="py-2.5 px-3 text-right font-head font-extrabold">${formatQty(total)}</td>
             <td id="status-${idx}" class="py-2.5 px-3 text-center">
               <span class="rounded-full px-2.5 py-0.5 text-[11px] font-head font-bold ${badgeClass}">${status}</span>
             </td>
@@ -402,19 +406,24 @@
         input.addEventListener('focus', () => selectAllInput(input));
         input.addEventListener('click', () => selectAllInput(input));
         input.addEventListener('input', (e) => {
-          const digitsOnly = e.target.value.replace(/\D+/g, '');
-          if (e.target.value !== digitsOnly) {
-            e.target.value = digitsOnly;
+          let raw = e.target.value.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+          const firstDot = raw.indexOf('.');
+          if (firstDot !== -1) {
+            raw = raw.slice(0, firstDot + 1) + raw.slice(firstDot + 1).replace(/\./g, '');
+          }
+          if (e.target.value !== raw) {
+            e.target.value = raw;
           }
           const idx = Number(e.target.dataset.idx);
           const field = e.target.dataset.field;
-          stockRows[idx][field] = digitsOnly === '' ? 0 : Number(digitsOnly);
+          const parsed = parseFloat(raw);
+          stockRows[idx][field] = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
           updateRowComputed(idx);
         });
         input.addEventListener('blur', (e) => {
           const idx = Number(e.target.dataset.idx);
           const field = e.target.dataset.field;
-          e.target.value = String(stockRows[idx][field] || 0);
+          e.target.value = formatQty(stockRows[idx][field]);
         });
       });
 
