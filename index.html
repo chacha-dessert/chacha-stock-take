@@ -30,6 +30,18 @@
       },
     };
   </script>
+  <style>
+    .sticky-thead th {
+      position: sticky;
+      top: 68px;
+      z-index: 20;
+    }
+    @media (min-width: 640px) {
+      .sticky-thead th {
+        top: 76px;
+      }
+    }
+  </style>
 </head>
 <body class="bg-cream text-charcoal font-body antialiased min-h-screen">
   <!-- Top Bar -->
@@ -124,26 +136,25 @@
     <div id="statusBanner" class="hidden rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-semibold"></div>
 
     <!-- Tab 1: Stock Table -->
-    <section id="view-stock" class="rounded-2xl bg-white border-2 border-warmSand overflow-hidden">
-      <div class="overflow-x-auto">
+    <section id="view-stock" class="rounded-2xl bg-white border-2 border-warmSand">
+      <div class="w-full overflow-x-clip">
         <table class="w-full text-left border-collapse text-xs sm:text-sm">
-          <thead class="bg-charcoal text-chachaYellow font-head text-[11px] uppercase tracking-wider">
+          <thead class="sticky-thead bg-charcoal text-chachaYellow font-head text-[11px] uppercase tracking-wider">
             <tr>
-              <th class="py-3 px-3">SKU</th>
-              <th class="py-3 px-3">Ingredient (EN / 中文)</th>
-              <th class="py-3 px-3">Supplier</th>
-              <th class="py-3 px-3">UOM</th>
-              <th class="py-3 px-3 text-right">Reorder</th>
-              <th class="py-3 px-3 text-right">In Store</th>
-              <th class="py-3 px-3 text-right">In Kitchen</th>
-              <th class="py-3 px-3 text-right">Total</th>
-              <th class="py-3 px-3 text-right">Unit Cost</th>
-              <th class="py-3 px-3 text-center">Status</th>
+              <th class="py-3 px-3 bg-charcoal">SKU</th>
+              <th class="py-3 px-3 bg-charcoal">Ingredient (EN / 中文)</th>
+              <th class="py-3 px-3 bg-charcoal">Supplier</th>
+              <th class="py-3 px-3 bg-charcoal">UOM</th>
+              <th class="py-3 px-3 text-right bg-charcoal">Reorder</th>
+              <th class="py-3 px-3 text-right bg-charcoal">In Store</th>
+              <th class="py-3 px-3 text-right bg-charcoal">In Kitchen</th>
+              <th class="py-3 px-3 text-right bg-charcoal">Total</th>
+              <th class="py-3 px-3 text-center bg-charcoal">Status</th>
             </tr>
           </thead>
           <tbody id="stockTableBody" class="divide-y divide-warmSand/60">
             <tr>
-              <td colspan="10" class="py-8 px-4 text-center text-olive">Loading ingredients from Google Sheets...</td>
+              <td colspan="9" class="py-8 px-4 text-center text-olive">Loading ingredients from Google Sheets...</td>
             </tr>
           </tbody>
         </table>
@@ -325,10 +336,37 @@
       document.getElementById('poPreviewText').textContent = buildGroupedPoText(staff, nowFormatted());
     }
 
+    function updateRowComputed(idx) {
+      const r = stockRows[idx];
+      if (!r) return;
+      const total = r.inStore + r.inKitchen;
+      const status = total === 0 ? 'OUT' : total <= r.reorderQty ? 'REORDER' : 'OK';
+      const badgeClass = sheetStyleMode
+        ? (status === 'OK' ? 'bg-[#E6F4EA] text-[#1E5631]' : 'bg-[#FDE8E8] text-[#A44A3F]')
+        : (status === 'OK' ? 'bg-sage/35 text-charcoal' : 'bg-crimson/15 text-crimson');
+
+      const totalEl = document.getElementById(`total-${idx}`);
+      const statusEl = document.getElementById(`status-${idx}`);
+      if (totalEl) totalEl.textContent = String(total);
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="rounded-full px-2.5 py-0.5 text-[11px] font-head font-bold ${badgeClass}">${status}</span>`;
+      }
+      updateKpis();
+    }
+
+    function selectAllInput(input) {
+      requestAnimationFrame(() => {
+        try {
+          input.select();
+          input.setSelectionRange(0, input.value.length);
+        } catch (_) {}
+      });
+    }
+
     function renderStockTable() {
       const tbody = document.getElementById('stockTableBody');
       if (!stockRows.length) {
-        tbody.innerHTML = '<tr><td colspan="10" class="py-8 px-4 text-center text-olive">No SKUs returned by the backend sheet.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="py-8 px-4 text-center text-olive">No SKUs returned by the backend sheet.</td></tr>';
         updateKpis();
         return;
       }
@@ -352,13 +390,12 @@
             <td class="py-2.5 px-3 text-olive">${r.uom}</td>
             <td class="py-2.5 px-3 text-right font-semibold">${r.reorderQty}</td>
             <td class="py-2.5 px-3 text-right">
-              <input type="number" min="0" data-idx="${idx}" data-field="inStore" value="${r.inStore}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
+              <input type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inStore" value="${r.inStore}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
             </td>
             <td class="py-2.5 px-3 text-right">
-              <input type="number" min="0" data-idx="${idx}" data-field="inKitchen" value="${r.inKitchen}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
+              <input type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" data-idx="${idx}" data-field="inKitchen" value="${r.inKitchen}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold focus:border-charcoal focus:outline-none" />
             </td>
             <td id="total-${idx}" class="py-2.5 px-3 text-right font-head font-extrabold">${total}</td>
-            <td class="py-2.5 px-3 text-right">RM ${r.unitCost.toFixed(2)}</td>
             <td id="status-${idx}" class="py-2.5 px-3 text-center">
               <span class="rounded-full px-2.5 py-0.5 text-[11px] font-head font-bold ${badgeClass}">${status}</span>
             </td>
@@ -367,11 +404,22 @@
       }).join('');
 
       tbody.querySelectorAll('.qty-input').forEach((input) => {
+        input.addEventListener('focus', () => selectAllInput(input));
+        input.addEventListener('click', () => selectAllInput(input));
         input.addEventListener('input', (e) => {
+          const digitsOnly = e.target.value.replace(/\D+/g, '');
+          if (e.target.value !== digitsOnly) {
+            e.target.value = digitsOnly;
+          }
           const idx = Number(e.target.dataset.idx);
           const field = e.target.dataset.field;
-          stockRows[idx][field] = Math.max(0, Number(e.target.value) || 0);
-          renderStockTable();
+          stockRows[idx][field] = digitsOnly === '' ? 0 : Number(digitsOnly);
+          updateRowComputed(idx);
+        });
+        input.addEventListener('blur', (e) => {
+          const idx = Number(e.target.dataset.idx);
+          const field = e.target.dataset.field;
+          e.target.value = String(stockRows[idx][field] || 0);
         });
       });
 
