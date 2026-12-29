@@ -231,12 +231,20 @@
       if (val === null || val === undefined) return null;
       if (typeof val === 'string') {
         const trimmed = val.trim().toUpperCase();
-        if (trimmed === '' || trimmed === 'N/C' || trimmed === 'NC' || trimmed === '-' || trimmed === '—' || trimmed === 'NOT COUNTED') {
+        if (
+          trimmed === '' ||
+          trimmed === 'N/C' ||
+          trimmed === 'NC' ||
+          trimmed === '-' ||
+          trimmed === '—' ||
+          trimmed === 'NOT COUNTED'
+        ) {
           return null;
         }
       }
       const num = Number(val);
-      return Number.isFinite(num) ? num : null;
+      if (!Number.isFinite(num) || num === 0) return null;
+      return num;
     }
 
     function isRowCounted(row) {
@@ -292,7 +300,9 @@
       const cached = prevCache[sku] || {};
 
       const rawPrev = item.prevStock ?? item.previousStock ?? item.Prev_Stock ?? cached.prevStock ?? null;
-      const prevStock = parseNullableNumber(rawPrev);
+      const prevStock = rawPrev === null || rawPrev === undefined || rawPrev === ''
+        ? null
+        : (Number.isFinite(Number(rawPrev)) ? Number(rawPrev) : null);
       const prevUpdatedAt = String(
         item.prevUpdatedAt ?? item.previousUpdatedAt ?? item.Prev_Updated_At ?? cached.prevUpdatedAt ?? ''
       ).trim();
@@ -652,18 +662,29 @@
       const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
       const timestamp = document.getElementById('countTimestampInput').value.trim() || nowFormatted();
 
-      const nextRows = stockRows.map((r) => {
+      const payloadStock = stockRows.map((r) => ({
+        ...r,
+        inStore: r.inStore ?? 0,
+        inKitchen: r.inKitchen ?? 0,
+      }));
+      const historyPayload = buildHistoryPayload(staff, timestamp, 'STOCK_COUNT_COMPLETED');
+
+      const carriedRows = stockRows.map((r) => {
         const total = getRowTotal(r);
-        if (total === null) return r;
+        if (total === null) {
+          return { ...r, inStore: null, inKitchen: null };
+        }
         return {
           ...r,
           prevStock: total,
           prevUpdatedAt: timestamp,
+          inStore: null,
+          inKitchen: null,
         };
       });
 
       const cache = loadPrevCache();
-      nextRows.forEach((r) => {
+      carriedRows.forEach((r) => {
         if (r.prevStock !== null) {
           cache[r.sku] = { prevStock: r.prevStock, prevUpdatedAt: r.prevUpdatedAt };
         }
@@ -674,19 +695,26 @@
           type: 'stock_submit',
           staff,
           timestamp,
-          stock: nextRows.map((r) => ({
-            ...r,
-            inStore: r.inStore ?? 0,
-            inKitchen: r.inKitchen ?? 0,
-          })),
-          history: buildHistoryPayload(staff, timestamp, 'STOCK_COUNT_COMPLETED'),
+          stock: payloadStock,
+          history: historyPayload,
         });
         savePrevCache(cache);
-        stockRows = nextRows;
         modal.classList.add('hidden');
-        renderStockTable();
-        showBanner(`Stock count saved by ${staff} (${timestamp}). Previous Stock updated.`);
+        showBanner(`Stock count saved by ${staff} (${timestamp}). Previous Stock updated & counts reset to N/C.`);
+
         await loadFromBackend();
+        const freshCache = loadPrevCache();
+        stockRows = stockRows.map((r) => {
+          const cached = freshCache[r.sku];
+          return {
+            ...r,
+            prevStock: cached ? cached.prevStock : r.prevStock,
+            prevUpdatedAt: cached ? cached.prevUpdatedAt : r.prevUpdatedAt,
+            inStore: null,
+            inKitchen: null,
+          };
+        });
+        renderStockTable();
       } catch (err) {
         showBanner(`Failed to save stock count: ${err.message}`, 'error');
       }
