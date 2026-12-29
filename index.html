@@ -96,7 +96,7 @@
       <div class="rounded-2xl bg-white border-2 border-warmSand p-4">
         <div class="text-[11px] font-head font-bold uppercase text-crimson">Low / Out Stock</div>
         <div id="kpiLowCount" class="font-head font-extrabold text-2xl text-crimson mt-1">0</div>
-        <div class="text-xs text-olive mt-0.5">Counted &amp; at/below Reorder</div>
+        <div class="text-xs text-olive mt-0.5">Based on Previous Stock</div>
       </div>
       <div class="rounded-2xl bg-white border-2 border-warmSand p-4">
         <div class="text-[11px] font-head font-bold uppercase text-tealSlate">PO Draft Items</div>
@@ -318,16 +318,15 @@
       const sku = String(item.sku ?? item.SKU ?? `SKU-${index + 1}`).trim();
       const cached = prevCache[sku] || {};
 
-      const rawPrev = item.prevStock ?? item.previousStock ?? item.Prev_Stock ?? cached.prevStock ?? null;
+      const rawPrev = cached.prevStock !== undefined
+        ? cached.prevStock
+        : (item.prevStock ?? item.previousStock ?? item.Prev_Stock ?? null);
       const prevStock = rawPrev === null || rawPrev === undefined || rawPrev === ''
         ? null
         : (Number.isFinite(Number(rawPrev)) ? Number(rawPrev) : null);
       const prevUpdatedAt = String(
-        item.prevUpdatedAt ?? item.previousUpdatedAt ?? item.Prev_Updated_At ?? cached.prevUpdatedAt ?? ''
+        cached.prevUpdatedAt || item.prevUpdatedAt || item.previousUpdatedAt || item.Prev_Updated_At || ''
       ).trim();
-
-      const inStore = parseNullableNumber(item.inStore ?? item.store ?? item.In_Store);
-      const inKitchen = parseNullableNumber(item.inKitchen ?? item.kitchen ?? item.In_Kitchen);
 
       return {
         sku,
@@ -338,8 +337,8 @@
         reorderQty: Number(item.reorderQty ?? item.reorder ?? item.Reorder_Qty ?? 0) || 0,
         prevStock,
         prevUpdatedAt,
-        inStore,
-        inKitchen,
+        inStore: null,
+        inKitchen: null,
         unitCost: Number(item.unitCost ?? item.cost ?? item.Unit_Cost ?? 0) || 0,
       };
     }
@@ -364,17 +363,18 @@
       return kind === 'ok' ? 'bg-sage/35 text-charcoal' : 'bg-crimson/15 text-crimson';
     }
 
-    function buildPoRowsFromRows(rows) {
+    function buildPoRowsFromPrevStock(rows) {
       return rows
         .map((r) => {
-          const total = getRowTotal(r);
-          if (total === null || total > r.reorderQty) return null;
-          const orderQty = Math.max(1, r.reorderQty * 2 - total);
+          if (r.prevStock === null || r.prevStock === undefined) return null;
+          if (r.prevStock > r.reorderQty) return null;
+          const orderQty = Math.max(1, r.reorderQty * 2 - r.prevStock);
           return {
             sku: r.sku,
             supplier: r.supplier,
             item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
-            total,
+            prevStock: r.prevStock,
+            prevUpdatedAt: r.prevUpdatedAt || '',
             orderQty,
             uom: r.uom,
             estCost: orderQty * r.unitCost,
@@ -383,13 +383,10 @@
         .filter(Boolean);
     }
 
-    function buildGroupedPoTextFromRows(rows, staff = 'Staff', timestamp = nowFormatted()) {
-      const lowItems = rows
-        .map((r) => ({ ...r, total: getRowTotal(r) }))
-        .filter((r) => r.total !== null && r.total <= r.reorderQty);
-
+    function buildGroupedPoTextFromPrevStock(rows, staff = 'Staff', timestamp = nowFormatted()) {
+      const lowItems = buildPoRowsFromPrevStock(rows);
       if (!lowItems.length) {
-        return 'No counted items are at or below reorder threshold.';
+        return 'No previous-stock items are at or below reorder threshold.';
       }
 
       const bySupplier = lowItems.reduce((acc, item) => {
@@ -407,8 +404,7 @@
       Object.entries(bySupplier).forEach(([supplier, items]) => {
         lines.push(`*${supplier}*`);
         items.forEach((it) => {
-          const label = it.nameCn ? `${it.nameEn} (${it.nameCn})` : it.nameEn;
-          lines.push(`- ${label} (${formatQty(it.total)})`);
+          lines.push(`- ${it.item} (${formatQty(it.prevStock)})`);
         });
         lines.push('');
       });
@@ -445,17 +441,16 @@
       }
 
       kpiPoEl.textContent = String(snap.count ?? 0);
-      metaEl.textContent = `Saved from stock count by ${snap.staff || 'DUTY'} · ${snap.timestamp || ''}`;
+      metaEl.textContent = `Based on Previous Stock · Saved by ${snap.staff || 'DUTY'} · ${snap.timestamp || ''}`;
       preEl.textContent = snap.text;
     }
 
     function updateKpis() {
-      const lowItems = stockRows.filter((r) => {
-        const total = getRowTotal(r);
-        return total !== null && total <= r.reorderQty;
-      });
+      const lowPrevCount = stockRows.filter(
+        (r) => r.prevStock !== null && r.prevStock <= r.reorderQty
+      ).length;
       document.getElementById('kpiSkuCount').textContent = String(stockRows.length);
-      document.getElementById('kpiLowCount').textContent = String(lowItems.length);
+      document.getElementById('kpiLowCount').textContent = String(lowPrevCount);
       document.getElementById('kpiHistoryCount').textContent = String(historyRows.length);
       renderPoSnapshotUi();
     }
@@ -698,25 +693,11 @@
       const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
       const timestamp = document.getElementById('countTimestampInput').value.trim() || nowFormatted();
 
-      // Snapshot PO from this completed count BEFORE resetting inputs to N/C
-      const poRowsSnapshot = buildPoRowsFromRows(stockRows);
-      const poTextSnapshot = buildGroupedPoTextFromRows(stockRows, staff, timestamp);
-      const nextSnapshot = {
-        staff,
-        timestamp,
-        count: poRowsSnapshot.length,
-        text: poTextSnapshot,
-        poRows: poRowsSnapshot,
-      };
-
-      const payloadStock = stockRows.map((r) => ({
-        ...r,
-        inStore: r.inStore ?? 0,
-        inKitchen: r.inKitchen ?? 0,
-      }));
+      const countedRows = stockRows.filter(isRowCounted);
       const historyPayload = buildHistoryPayload(staff, timestamp, 'STOCK_COUNT_COMPLETED');
 
-      const carriedRows = stockRows.map((r) => {
+      // Refresh prevStock ONLY for rows with newly counted values; keep prior value/timestamp otherwise
+      const updatedRows = stockRows.map((r) => {
         const total = getRowTotal(r);
         if (total === null) {
           return { ...r, inStore: null, inKitchen: null };
@@ -731,50 +712,56 @@
       });
 
       const cache = loadPrevCache();
-      carriedRows.forEach((r) => {
+      updatedRows.forEach((r) => {
         if (r.prevStock !== null) {
           cache[r.sku] = { prevStock: r.prevStock, prevUpdatedAt: r.prevUpdatedAt };
         }
       });
 
+      // Build and lock PO snapshot based on the updated Previous Stock column
+      const poRowsSnapshot = buildPoRowsFromPrevStock(updatedRows);
+      const poTextSnapshot = buildGroupedPoTextFromPrevStock(updatedRows, staff, timestamp);
+      const nextSnapshot = {
+        staff,
+        timestamp,
+        count: poRowsSnapshot.length,
+        text: poTextSnapshot,
+        poRows: poRowsSnapshot,
+      };
+
       try {
-        await postToBackend({
-          type: 'stock_submit',
-          staff,
-          timestamp,
-          stock: payloadStock,
-          history: historyPayload,
-        });
+        if (countedRows.length > 0) {
+          await postToBackend({
+            type: 'stock_submit',
+            staff,
+            timestamp,
+            stock: countedRows.map((r) => ({
+              ...r,
+              inStore: r.inStore ?? 0,
+              inKitchen: r.inKitchen ?? 0,
+            })),
+            history: historyPayload,
+          });
+        }
+
         savePrevCache(cache);
         savePoSnapshot(nextSnapshot);
         modal.classList.add('hidden');
-        showBanner(`Stock count saved by ${staff} (${timestamp}). Previous Stock updated, counts reset to N/C, and PO locked.`);
+        showBanner(`Stock count saved (${countedRows.length} SKUs counted). Previous Stock updated for counted items & PO locked.`);
 
         await loadFromBackend();
-        const freshCache = loadPrevCache();
-        stockRows = stockRows.map((r) => {
-          const cached = freshCache[r.sku];
-          return {
-            ...r,
-            prevStock: cached ? cached.prevStock : r.prevStock,
-            prevUpdatedAt: cached ? cached.prevUpdatedAt : r.prevUpdatedAt,
-            inStore: null,
-            inKitchen: null,
-          };
-        });
-        renderStockTable();
       } catch (err) {
         showBanner(`Failed to save stock count: ${err.message}`, 'error');
       }
     });
 
-    // WhatsApp PO + Log (uses locked PO snapshot from last completed count)
+    // WhatsApp PO + Log (uses locked PO snapshot derived from Previous Stock)
     document.getElementById('sendWaBtn').addEventListener('click', async () => {
       const snap = loadPoSnapshot();
       const staff = document.getElementById('staffInitialsInput').value.trim() || snap?.staff || 'DUTY';
       const timestamp = nowFormatted();
-      const poRows = snap?.poRows ?? buildPoRowsFromRows(stockRows);
-      const text = snap?.text ?? buildGroupedPoTextFromRows(stockRows, staff, timestamp);
+      const poRows = snap?.poRows ?? buildPoRowsFromPrevStock(stockRows);
+      const text = snap?.text ?? buildGroupedPoTextFromPrevStock(stockRows, staff, timestamp);
 
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
       try {
@@ -784,14 +771,8 @@
           timestamp,
           poText: text,
           po: poRows,
-          stock: stockRows.map((r) => ({
-            ...r,
-            inStore: r.inStore ?? 0,
-            inKitchen: r.inKitchen ?? 0,
-          })),
-          history: buildHistoryPayload(staff, timestamp, 'PO_SENT_RECORDED'),
         });
-        showBanner('PO opened in WhatsApp and recorded in Purchase_Order & Stock_History.');
+        showBanner('PO opened in WhatsApp and recorded in Purchase_Order.');
         await loadFromBackend();
       } catch (err) {
         showBanner(`WhatsApp opened, but backend log failed: ${err.message}`, 'error');
