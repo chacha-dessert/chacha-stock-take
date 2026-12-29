@@ -238,30 +238,30 @@
 
     function normalizeStockItem(item, index) {
       return {
-        sku: String(item.sku ?? item.SKU ?? `SKU-${index + 1}`),
-        en: String(item.en ?? item.nameEn ?? item.ingredient_en ?? item.Name_EN ?? ''),
-        cn: String(item.cn ?? item.nameCn ?? item.ingredient_cn ?? item.Name_CN ?? ''),
-        sup: String(item.sup ?? item.supplier ?? item.Supplier ?? 'Unassigned'),
-        uom: String(item.uom ?? item.UOM ?? 'unit'),
-        reorder: Number(item.reorder ?? item.reorderQty ?? item.Reorder_Qty ?? 0) || 0,
-        store: Number(item.store ?? item.inStore ?? item.In_Store ?? 0) || 0,
-        kitchen: Number(item.kitchen ?? item.inKitchen ?? item.In_Kitchen ?? 0) || 0,
-        cost: Number(item.cost ?? item.unitCost ?? item.Unit_Cost ?? 0) || 0,
+        sku: String(item.sku ?? item.SKU ?? `SKU-${index + 1}`).trim(),
+        nameEn: String(item.nameEn ?? item.en ?? item.ingredient_en ?? item.Name_EN ?? '').trim(),
+        nameCn: String(item.nameCn ?? item.cn ?? item.ingredient_cn ?? item.Name_CN ?? '').trim(),
+        supplier: String(item.supplier ?? item.sup ?? item.Supplier ?? 'Unassigned').trim(),
+        uom: String(item.uom ?? item.UOM ?? 'unit').trim(),
+        reorderQty: Number(item.reorderQty ?? item.reorder ?? item.Reorder_Qty ?? 0) || 0,
+        inStore: Number(item.inStore ?? item.store ?? item.In_Store ?? 0) || 0,
+        inKitchen: Number(item.inKitchen ?? item.kitchen ?? item.In_Kitchen ?? 0) || 0,
+        unitCost: Number(item.unitCost ?? item.cost ?? item.Unit_Cost ?? 0) || 0,
       };
     }
 
     function buildGroupedPoText(staff = 'Staff', timestamp = nowFormatted()) {
       const lowItems = stockRows
-        .map((r) => ({ ...r, total: r.store + r.kitchen }))
-        .filter((r) => r.total <= r.reorder);
+        .map((r) => ({ ...r, total: r.inStore + r.inKitchen }))
+        .filter((r) => r.total <= r.reorderQty);
 
       if (!lowItems.length) {
         return 'All items are above their reorder threshold. No PO draft needed.';
       }
 
       const bySupplier = lowItems.reduce((acc, item) => {
-        acc[item.sup] = acc[item.sup] || [];
-        acc[item.sup].push(item);
+        acc[item.supplier] = acc[item.supplier] || [];
+        acc[item.supplier].push(item);
         return acc;
       }, {});
 
@@ -274,9 +274,9 @@
       Object.entries(bySupplier).forEach(([supplier, items]) => {
         lines.push(`*Supplier: ${supplier}*`);
         items.forEach((it) => {
-          const suggestedOrder = Math.max(1, it.reorder * 2 - it.total);
-          const label = it.cn ? `${it.en} (${it.cn})` : it.en;
-          lines.push(`- ${label}: Order *${suggestedOrder} ${it.uom}* [Store ${it.store} + Kitchen ${it.kitchen} = ${it.total}, Reorder ${it.reorder}]`);
+          const suggestedOrder = Math.max(1, it.reorderQty * 2 - it.total);
+          const label = it.nameCn ? `${it.nameEn} (${it.nameCn})` : it.nameEn;
+          lines.push(`- ${label}: Order *${suggestedOrder} ${it.uom}* [Store ${it.inStore} + Kitchen ${it.inKitchen} = ${it.total}, Reorder ${it.reorderQty}]`);
         });
         lines.push('');
       });
@@ -284,13 +284,45 @@
       return lines.join('\n').trim();
     }
 
+    function buildHistoryPayload(staff, timestamp, action) {
+      return stockRows.map((r) => ({
+        timestamp,
+        staff,
+        sku: r.sku,
+        item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
+        inStore: r.inStore,
+        inKitchen: r.inKitchen,
+        total: r.inStore + r.inKitchen,
+        action,
+      }));
+    }
+
+    function buildPoRows() {
+      return stockRows
+        .map((r) => {
+          const total = r.inStore + r.inKitchen;
+          if (total > r.reorderQty) return null;
+          const orderQty = Math.max(1, r.reorderQty * 2 - total);
+          return {
+            sku: r.sku,
+            supplier: r.supplier,
+            item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
+            orderQty,
+            uom: r.uom,
+            estCost: orderQty * r.unitCost,
+          };
+        })
+        .filter(Boolean);
+    }
+
     function updateKpis() {
-      const lowItems = stockRows.filter((r) => (r.store + r.kitchen) <= r.reorder);
+      const lowItems = stockRows.filter((r) => (r.inStore + r.inKitchen) <= r.reorderQty);
       document.getElementById('kpiSkuCount').textContent = String(stockRows.length);
       document.getElementById('kpiLowCount').textContent = String(lowItems.length);
       document.getElementById('kpiPoCount').textContent = String(lowItems.length);
       document.getElementById('kpiHistoryCount').textContent = String(historyRows.length);
-      document.getElementById('poPreviewText').textContent = buildGroupedPoText();
+      const staff = document.getElementById('staffInitialsInput').value.trim() || 'Staff';
+      document.getElementById('poPreviewText').textContent = buildGroupedPoText(staff, nowFormatted());
     }
 
     function renderStockTable() {
@@ -302,8 +334,8 @@
       }
 
       tbody.innerHTML = stockRows.map((r, idx) => {
-        const total = r.store + r.kitchen;
-        const status = total === 0 ? 'OUT' : total <= r.reorder ? 'REORDER' : 'OK';
+        const total = r.inStore + r.inKitchen;
+        const status = total === 0 ? 'OUT' : total <= r.reorderQty ? 'REORDER' : 'OK';
         const badgeClass = sheetStyleMode
           ? (status === 'OK' ? 'bg-[#E6F4EA] text-[#1E5631]' : 'bg-[#FDE8E8] text-[#A44A3F]')
           : (status === 'OK' ? 'bg-sage/35 text-charcoal' : 'bg-crimson/15 text-crimson');
@@ -313,20 +345,20 @@
           <tr class="${rowClass}">
             <td class="py-2.5 px-3 font-mono text-xs font-bold">${r.sku}</td>
             <td class="py-2.5 px-3">
-              <div class="font-semibold">${r.en || '-'}</div>
-              ${r.cn ? `<div class="text-xs text-olive">${r.cn}</div>` : ''}
+              <div class="font-semibold">${r.nameEn || '-'}</div>
+              ${r.nameCn ? `<div class="text-xs text-olive">${r.nameCn}</div>` : ''}
             </td>
-            <td class="py-2.5 px-3 text-olive">${r.sup}</td>
+            <td class="py-2.5 px-3 text-olive">${r.supplier}</td>
             <td class="py-2.5 px-3 text-olive">${r.uom}</td>
-            <td class="py-2.5 px-3 text-right font-semibold">${r.reorder}</td>
+            <td class="py-2.5 px-3 text-right font-semibold">${r.reorderQty}</td>
             <td class="py-2.5 px-3 text-right">
-              <input type="number" min="0" data-idx="${idx}" data-field="store" value="${r.store}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
+              <input type="number" min="0" data-idx="${idx}" data-field="inStore" value="${r.inStore}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
             </td>
             <td class="py-2.5 px-3 text-right">
-              <input type="number" min="0" data-idx="${idx}" data-field="kitchen" value="${r.kitchen}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
+              <input type="number" min="0" data-idx="${idx}" data-field="inKitchen" value="${r.inKitchen}" class="qty-input w-16 rounded border border-warmSand bg-cream px-2 py-1 text-right font-semibold" />
             </td>
             <td id="total-${idx}" class="py-2.5 px-3 text-right font-head font-extrabold">${total}</td>
-            <td class="py-2.5 px-3 text-right">RM ${r.cost.toFixed(2)}</td>
+            <td class="py-2.5 px-3 text-right">RM ${r.unitCost.toFixed(2)}</td>
             <td id="status-${idx}" class="py-2.5 px-3 text-center">
               <span class="rounded-full px-2.5 py-0.5 text-[11px] font-head font-bold ${badgeClass}">${status}</span>
             </td>
@@ -352,11 +384,14 @@
         container.innerHTML = '<div class="py-4 text-olive">No history entries found in Stock_History.</div>';
         return;
       }
-      container.innerHTML = historyRows.slice(0, 50).map((h) => {
+      container.innerHTML = historyRows.slice(0, 100).map((h) => {
         const ts = h.timestamp || h.Timestamp || '';
-        const staff = h.staff || h.Staff || 'Staff';
-        const action = h.action || h.type || h.Action || 'LOG';
-        const detail = h.detail || h.sku || h.Detail || '';
+        const staff = h.staff || h.Staff || 'DUTY';
+        const action = h.action || h.Action || 'LOG';
+        const sku = h.sku || h.SKU || '';
+        const item = h.item || h.Item || '';
+        const total = h.total ?? h.Total ?? '';
+        const detail = [sku, item, total !== '' ? `Total: ${total}` : ''].filter(Boolean).join(' · ');
         return `
           <div class="py-2.5 flex flex-wrap items-center justify-between gap-2">
             <span>${ts} · <strong>${staff}</strong> · ${detail}</span>
@@ -375,14 +410,19 @@
         const res = await fetch(`${url}?action=bootstrap`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (data && data.ok === false) {
+          throw new Error(data.error || 'Apps Script returned ok: false');
+        }
 
-        const rawItems = Array.isArray(data.items)
-          ? data.items
+        const rawItems = Array.isArray(data)
+          ? data
           : Array.isArray(data.stock)
             ? data.stock
-            : Array.isArray(data.data)
-              ? data.data
-              : [];
+            : Array.isArray(data.items)
+              ? data.items
+              : Array.isArray(data.data)
+                ? data.data
+                : [];
 
         stockRows = rawItems.map(normalizeStockItem);
         historyRows = Array.isArray(data.history) ? data.history : [];
@@ -397,7 +437,7 @@
         renderStockTable();
         renderHistory();
         setConnectionStatus('error', 'Sync Failed');
-        showBanner(`Could not load SKU list from backend: ${err.message}. Check that your Apps Script doGet returns JSON with { items, history }.`, 'error');
+        showBanner(`Could not load SKU list from backend: ${err.message}`, 'error');
       }
     }
 
@@ -409,7 +449,11 @@
         body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json().catch(() => ({ ok: true }));
+      const json = await res.json().catch(() => ({ ok: true }));
+      if (json && json.ok === false) {
+        throw new Error(json.error || 'Backend rejected request');
+      }
+      return json;
     }
 
     // Tabs
@@ -452,14 +496,15 @@
     document.getElementById('cancelCountBtn').addEventListener('click', () => modal.classList.add('hidden'));
 
     document.getElementById('confirmCountBtn').addEventListener('click', async () => {
-      const staff = document.getElementById('staffInitialsInput').value.trim() || 'Staff';
+      const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
       const timestamp = document.getElementById('countTimestampInput').value.trim() || nowFormatted();
       try {
         await postToBackend({
           type: 'stock_submit',
           staff,
           timestamp,
-          items: stockRows,
+          stock: stockRows,
+          history: buildHistoryPayload(staff, timestamp, 'STOCK_COUNT_COMPLETED'),
         });
         modal.classList.add('hidden');
         showBanner(`Stock count saved by ${staff} (${timestamp}).`);
@@ -471,8 +516,9 @@
 
     // WhatsApp PO + Log
     document.getElementById('sendWaBtn').addEventListener('click', async () => {
-      const staff = document.getElementById('staffInitialsInput').value.trim() || 'Staff';
+      const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
       const timestamp = nowFormatted();
+      const poRows = buildPoRows();
       const text = buildGroupedPoText(staff, timestamp);
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
       try {
@@ -481,9 +527,11 @@
           staff,
           timestamp,
           poText: text,
-          items: stockRows,
+          po: poRows,
+          stock: stockRows,
+          history: buildHistoryPayload(staff, timestamp, 'PO_SENT_RECORDED'),
         });
-        showBanner('PO opened in WhatsApp and recorded in Stock_History.');
+        showBanner('PO opened in WhatsApp and recorded in Purchase_Order & Stock_History.');
         await loadFromBackend();
       } catch (err) {
         showBanner(`WhatsApp opened, but backend log failed: ${err.message}`, 'error');
