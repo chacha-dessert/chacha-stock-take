@@ -101,7 +101,7 @@
       <div class="rounded-2xl bg-white border-2 border-warmSand p-4">
         <div class="text-[11px] font-head font-bold uppercase text-tealSlate">PO Draft Items</div>
         <div id="kpiPoCount" class="font-head font-extrabold text-2xl text-tealSlate mt-1">0</div>
-        <div class="text-xs text-olive mt-0.5">Grouped by supplier for WA</div>
+        <div class="text-xs text-olive mt-0.5">Kept from last completed count</div>
       </div>
       <div class="rounded-2xl bg-white border-2 border-warmSand p-4">
         <div class="text-[11px] font-head font-bold uppercase text-olive">History Logs</div>
@@ -159,13 +159,16 @@
 
     <!-- Tab 2: PO Preview -->
     <section id="view-po" class="hidden rounded-2xl bg-white border-2 border-warmSand p-5 space-y-4">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="font-head font-extrabold text-base">Grouped WhatsApp PO Draft</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="font-head font-extrabold text-base">Grouped WhatsApp PO Draft</h2>
+          <p id="poSnapshotMeta" class="text-xs text-olive mt-0.5">Waiting for first completed stock count.</p>
+        </div>
         <button id="copyPoBtn" type="button" class="rounded-xl bg-cream border border-warmSand text-charcoal font-head font-bold text-xs uppercase px-3 py-1.5 hover:bg-warmSand/40">
           Copy Draft
         </button>
       </div>
-      <pre id="poPreviewText" class="rounded-xl bg-cream border border-warmSand p-4 text-xs font-mono whitespace-pre-wrap text-charcoal">No low-stock items loaded yet.</pre>
+      <pre id="poPreviewText" class="rounded-xl bg-cream border border-warmSand p-4 text-xs font-mono whitespace-pre-wrap text-charcoal">No PO snapshot yet. Complete a stock count to generate and lock this PO.</pre>
     </section>
 
     <!-- Tab 3: History Preview -->
@@ -203,6 +206,7 @@
     const DEFAULT_WEB_APP_URL = `https://script.google.com/macros/s/${DEPLOYMENT_ID}/exec`;
     const STORAGE_KEY = 'chacha_stock_webapp_url';
     const PREV_STOCK_KEY = 'chacha_prev_stock_cache_v1';
+    const PO_SNAPSHOT_KEY = 'chacha_saved_po_snapshot_v1';
     const UNCOUNTED_LABEL = 'N/C';
 
     let stockRows = [];
@@ -224,6 +228,21 @@
     function savePrevCache(cache) {
       try {
         localStorage.setItem(PREV_STOCK_KEY, JSON.stringify(cache));
+      } catch (_) {}
+    }
+
+    function loadPoSnapshot() {
+      try {
+        const raw = localStorage.getItem(PO_SNAPSHOT_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function savePoSnapshot(snapshot) {
+      try {
+        localStorage.setItem(PO_SNAPSHOT_KEY, JSON.stringify(snapshot));
       } catch (_) {}
     }
 
@@ -345,8 +364,27 @@
       return kind === 'ok' ? 'bg-sage/35 text-charcoal' : 'bg-crimson/15 text-crimson';
     }
 
-    function buildGroupedPoText(staff = 'Staff', timestamp = nowFormatted()) {
-      const lowItems = stockRows
+    function buildPoRowsFromRows(rows) {
+      return rows
+        .map((r) => {
+          const total = getRowTotal(r);
+          if (total === null || total > r.reorderQty) return null;
+          const orderQty = Math.max(1, r.reorderQty * 2 - total);
+          return {
+            sku: r.sku,
+            supplier: r.supplier,
+            item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
+            total,
+            orderQty,
+            uom: r.uom,
+            estCost: orderQty * r.unitCost,
+          };
+        })
+        .filter(Boolean);
+    }
+
+    function buildGroupedPoTextFromRows(rows, staff = 'Staff', timestamp = nowFormatted()) {
+      const lowItems = rows
         .map((r) => ({ ...r, total: getRowTotal(r) }))
         .filter((r) => r.total !== null && r.total <= r.reorderQty);
 
@@ -393,22 +431,22 @@
         }));
     }
 
-    function buildPoRows() {
-      return stockRows
-        .map((r) => {
-          const total = getRowTotal(r);
-          if (total === null || total > r.reorderQty) return null;
-          const orderQty = Math.max(1, r.reorderQty * 2 - total);
-          return {
-            sku: r.sku,
-            supplier: r.supplier,
-            item: r.nameCn ? `${r.nameEn} (${r.nameCn})` : r.nameEn,
-            orderQty,
-            uom: r.uom,
-            estCost: orderQty * r.unitCost,
-          };
-        })
-        .filter(Boolean);
+    function renderPoSnapshotUi() {
+      const snap = loadPoSnapshot();
+      const metaEl = document.getElementById('poSnapshotMeta');
+      const preEl = document.getElementById('poPreviewText');
+      const kpiPoEl = document.getElementById('kpiPoCount');
+
+      if (!snap || !snap.text) {
+        kpiPoEl.textContent = '0';
+        metaEl.textContent = 'Waiting for first completed stock count.';
+        preEl.textContent = 'No PO snapshot yet. Complete a stock count to generate and lock this PO.';
+        return;
+      }
+
+      kpiPoEl.textContent = String(snap.count ?? 0);
+      metaEl.textContent = `Saved from stock count by ${snap.staff || 'DUTY'} · ${snap.timestamp || ''}`;
+      preEl.textContent = snap.text;
     }
 
     function updateKpis() {
@@ -418,10 +456,8 @@
       });
       document.getElementById('kpiSkuCount').textContent = String(stockRows.length);
       document.getElementById('kpiLowCount').textContent = String(lowItems.length);
-      document.getElementById('kpiPoCount').textContent = String(lowItems.length);
       document.getElementById('kpiHistoryCount').textContent = String(historyRows.length);
-      const staff = document.getElementById('staffInitialsInput').value.trim() || 'Staff';
-      document.getElementById('poPreviewText').textContent = buildGroupedPoText(staff, nowFormatted());
+      renderPoSnapshotUi();
     }
 
     function updateRowComputed(idx) {
@@ -662,6 +698,17 @@
       const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
       const timestamp = document.getElementById('countTimestampInput').value.trim() || nowFormatted();
 
+      // Snapshot PO from this completed count BEFORE resetting inputs to N/C
+      const poRowsSnapshot = buildPoRowsFromRows(stockRows);
+      const poTextSnapshot = buildGroupedPoTextFromRows(stockRows, staff, timestamp);
+      const nextSnapshot = {
+        staff,
+        timestamp,
+        count: poRowsSnapshot.length,
+        text: poTextSnapshot,
+        poRows: poRowsSnapshot,
+      };
+
       const payloadStock = stockRows.map((r) => ({
         ...r,
         inStore: r.inStore ?? 0,
@@ -699,8 +746,9 @@
           history: historyPayload,
         });
         savePrevCache(cache);
+        savePoSnapshot(nextSnapshot);
         modal.classList.add('hidden');
-        showBanner(`Stock count saved by ${staff} (${timestamp}). Previous Stock updated & counts reset to N/C.`);
+        showBanner(`Stock count saved by ${staff} (${timestamp}). Previous Stock updated, counts reset to N/C, and PO locked.`);
 
         await loadFromBackend();
         const freshCache = loadPrevCache();
@@ -720,12 +768,14 @@
       }
     });
 
-    // WhatsApp PO + Log
+    // WhatsApp PO + Log (uses locked PO snapshot from last completed count)
     document.getElementById('sendWaBtn').addEventListener('click', async () => {
-      const staff = document.getElementById('staffInitialsInput').value.trim() || 'DUTY';
+      const snap = loadPoSnapshot();
+      const staff = document.getElementById('staffInitialsInput').value.trim() || snap?.staff || 'DUTY';
       const timestamp = nowFormatted();
-      const poRows = buildPoRows();
-      const text = buildGroupedPoText(staff, timestamp);
+      const poRows = snap?.poRows ?? buildPoRowsFromRows(stockRows);
+      const text = snap?.text ?? buildGroupedPoTextFromRows(stockRows, staff, timestamp);
+
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
       try {
         await postToBackend({
