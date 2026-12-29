@@ -318,9 +318,9 @@
       const sku = String(item.sku ?? item.SKU ?? `SKU-${index + 1}`).trim();
       const cached = prevCache[sku] || {};
 
-      const rawPrev = cached.prevStock !== undefined
-        ? cached.prevStock
-        : (item.prevStock ?? item.previousStock ?? item.Prev_Stock ?? null);
+      const sheetPrev = item.prevStock ?? item.previousStock ?? item.Prev_Stock;
+      const hasSheetPrev = sheetPrev !== null && sheetPrev !== undefined && String(sheetPrev).trim() !== '';
+      const rawPrev = hasSheetPrev ? sheetPrev : (cached.prevStock ?? null);
       const prevStock = rawPrev === null || rawPrev === undefined || rawPrev === ''
         ? null
         : (Number.isFinite(Number(rawPrev)) ? Number(rawPrev) : null);
@@ -368,6 +368,7 @@
         .map((r) => {
           if (r.prevStock === null || r.prevStock === undefined) return null;
           if (r.prevStock > r.reorderQty) return null;
+
           const orderQty = Math.max(1, r.reorderQty * 2 - r.prevStock);
           return {
             sku: r.sku,
@@ -718,7 +719,7 @@
         }
       });
 
-      // Build and lock PO snapshot based on the updated Previous Stock column
+      // Build and lock PO snapshot based on Previous Stock (including carried-forward uncounted items)
       const poRowsSnapshot = buildPoRowsFromPrevStock(updatedRows);
       const poTextSnapshot = buildGroupedPoTextFromPrevStock(updatedRows, staff, timestamp);
       const nextSnapshot = {
